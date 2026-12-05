@@ -40,7 +40,7 @@ The database runs on a three-node PostgreSQL cluster with TimescaleDB to handle 
 
 ![Database Architecture](https://drive.google.com/uc?export=view&id=1QfIdeIOAGL6L_Q9pPJc1wMV5YD75xSr8)
 
-## Hoemlabe Setup
+## Homelab Setup
 At the top, a Fortinet FortiGate 61F firewall handles routing and secures the network edge, and splits the network into separate security zones in line with the IEC 62443 design. Below it, a Cisco Catalyst 1300 managed switch carries the VLANs to every host. Three Lenovo mini workstations, two ThinkCentre Neo 55q Gen 6 and one Neo 50q Gen 5, run Proxmox VE as the hypervisors, each with its own share of the Kubernetes and database nodes, so the platform keeps running if a whole physical machine is lost.
 
 ![Homelab Setup](https://drive.google.com/uc?export=view&id=1LcDA6Y-VFByCOwZLlsYACYOYA_9Pa6W4)
