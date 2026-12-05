@@ -1,0 +1,35 @@
+# Server certificates for the gateway's listeners, signed by the internal CA and renewed
+# automatically by cert-manager (90-day certificates, renewed 30 days before expiry).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: hubble-ui
+  namespace: envoy-gateway-system
+spec:
+  secretName: hubble-ui-tls
+  dnsNames:
+    - hubble-ui.cloud-factory
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: cf-internal-ca
+    kind: ClusterIssuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: argo-cd
+  namespace: envoy-gateway-system
+spec:
+  secretName: argo-cd-tls
+  dnsNames:
+    - argo-cd.cloud-factory
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: cf-internal-ca
+    kind: ClusterIssuer
+    group: cert-manager.io

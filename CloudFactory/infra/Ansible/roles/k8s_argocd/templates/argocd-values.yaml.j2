@@ -9,3 +9,8 @@ dex:
   enabled: false
 notifications:
   enabled: false
+
+configs:
+  params:
+    # TLS ends at Envoy Gateway (https://{{ k8s_argocd_domain }}); the server behind it speaks plain HTTP
+    server.insecure: true

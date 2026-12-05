@@ -8,8 +8,8 @@ k8s_argocd_namespace: argocd
 k8s_argocd_kubeconfig: "{{ lookup('ansible.builtin.env', 'HOME') }}/.kube/cf-mes.conf"
 k8s_argocd_values_file: "{{ lookup('ansible.builtin.env', 'HOME') }}/.kube/cf-mes-argocd-values.yaml"
 
-# Hostname the UI will get once Envoy Gateway is in place
-k8s_argocd_domain: argocd.cloud-factory
+# Hostname of the UI, served through Envoy Gateway (FortiGate DNS record Argo-CD → 10.8.101.100)
+k8s_argocd_domain: argo-cd.cloud-factory
 
 # The app-of-apps root, kept in the repo next to the applications it manages
 k8s_argocd_root_app: "{{ playbook_dir }}/../../Kubernetes/bootstrap/root-app.yaml"

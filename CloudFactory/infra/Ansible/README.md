@@ -337,17 +337,18 @@ uv run ansible-playbook playbooks/k8s_argocd.yml
 | Chart | `argo/argo-cd` 10.20.4 (Argo CD v3.6.4, tested by Argo CD on Kubernetes 1.34–1.37) |
 | Namespace | `argocd` |
 | Disabled | Dex (single sign-on) and notifications, unused in a single-admin lab |
+| Server | `server.insecure: true`, domain `argo-cd.cloud-factory` (TLS at Envoy Gateway) |
 | Root application | Watches `CloudFactory/infra/Kubernetes/apps` on `main`; automated sync with prune and self-heal |
 
 Prune and self-heal mean Git wins: deleting an `Application` file removes that component, and manual changes to managed resources are reverted.
 
-UI, until Envoy Gateway provides `argocd.cloud-factory`:
+UI: `https://argo-cd.cloud-factory`, through Envoy Gateway (see `CloudFactory/infra/Kubernetes/README.md`). Argo CD runs with `server.insecure: true` because TLS ends at the gateway. Before the gateway exists, or if it is down:
 
 ```bash
-kubectl -n argocd port-forward svc/argocd-server 8080:443
+kubectl -n argocd port-forward svc/argocd-server 9080:80
 ```
 
-Forward port 8080 in VS Code's **Ports** tab, open `https://localhost:8080` and accept the self-signed certificate warning. Log in as `admin` with:
+Forward port 9080 in VS Code's **Ports** tab and open `http://localhost:9080`. The CLI needs `--grpc-web` when going through the gateway: `argocd login argo-cd.cloud-factory --grpc-web`. Log in as `admin` with:
 
 ```bash
 kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
