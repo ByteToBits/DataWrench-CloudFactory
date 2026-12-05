@@ -1,0 +1,42 @@
+# MetalLB: gives LoadBalancer services a real address on VLAN 101 and answers ARP for it.
+# Layer 2 mode only. Address pools live in ../manifests/metallb (metallb-config.yaml).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: metallb
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io   # deleting this file removes MetalLB from the cluster
+spec:
+  project: default
+  source:
+    repoURL: https://metallb.github.io/metallb
+    chart: metallb
+    targetRevision: 0.16.2
+    helm:
+      valuesObject:
+        # BGP backend (FRR-K8s) is on by default in 0.16; layer 2 mode does not use it
+        frrk8s:
+          enabled: false
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: metallb-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+      - RespectIgnoreDifferences=true
+    managedNamespaceMetadata:
+      labels:
+        # The speaker needs host networking to answer ARP
+        pod-security.kubernetes.io/enforce: privileged
+  # MetalLB's controller writes its own certificate into this CRD at runtime; Git must not undo it
+  ignoreDifferences:
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+      name: bgppeers.metallb.io
+      jsonPointers:
+        - /spec/conversion/webhook/clientConfig/caBundle
