@@ -1,0 +1,15 @@
+---
+# Chart 10.20.4 installs Argo CD v3.6.4 (tested by Argo CD on Kubernetes 1.34 to 1.37)
+k8s_argocd_chart_version: "10.20.4"
+k8s_argocd_chart_repo: https://argoproj.github.io/argo-helm
+k8s_argocd_namespace: argocd
+
+# Runs on the Ansible control node with the admin kubeconfig from playbooks/k8s_cluster.yml
+k8s_argocd_kubeconfig: "{{ lookup('ansible.builtin.env', 'HOME') }}/.kube/cf-mes.conf"
+k8s_argocd_values_file: "{{ lookup('ansible.builtin.env', 'HOME') }}/.kube/cf-mes-argocd-values.yaml"
+
+# Hostname the UI will get once Envoy Gateway is in place
+k8s_argocd_domain: argocd.cloud-factory
+
+# The app-of-apps root, kept in the repo next to the applications it manages
+k8s_argocd_root_app: "{{ playbook_dir }}/../../Kubernetes/bootstrap/root-app.yaml"

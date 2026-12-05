@@ -1,0 +1,91 @@
+---
+# Installs Argo CD with Helm from the Ansible control node, then applies the root
+# "app of apps" so everything under CloudFactory/infra/Kubernetes/apps is managed from Git.
+# Re-runs only call Helm when the chart version or the values change.
+
+- name: Install or update Argo CD
+  environment:
+    KUBECONFIG: "{{ k8s_argocd_kubeconfig }}"
+  block:
+    - name: Require the cluster to answer
+      ansible.builtin.command:
+        cmd: kubectl get --raw /readyz
+      register: k8s_argocd_readyz
+      changed_when: false
+      failed_when: k8s_argocd_readyz.stdout != 'ok'
+
+    - name: Require every node to be Ready (Cilium installed)
+      ansible.builtin.command:
+        cmd: kubectl wait --for=condition=Ready nodes --all --timeout=30s
+      changed_when: false
+
+    - name: Add the Argo chart repository
+      ansible.builtin.command:
+        cmd: "helm repo add argo {{ k8s_argocd_chart_repo }} --force-update"
+      changed_when: false
+
+    - name: Refresh the Argo chart index
+      ansible.builtin.command:
+        cmd: helm repo update argo
+      changed_when: false
+
+    - name: Write the Argo CD values
+      ansible.builtin.template:
+        src: argocd-values.yaml.j2
+        dest: "{{ k8s_argocd_values_file }}"
+        mode: "0644"
+      register: k8s_argocd_values
+
+    - name: Read the installed Argo CD release
+      ansible.builtin.command:
+        cmd: "helm list --namespace {{ k8s_argocd_namespace }} --filter '^argocd$' --output json"
+      register: k8s_argocd_release
+      changed_when: false
+
+    - name: Install or upgrade Argo CD
+      ansible.builtin.command:
+        cmd: >-
+          helm upgrade --install argocd argo/argo-cd
+          --namespace {{ k8s_argocd_namespace }} --create-namespace
+          --version {{ k8s_argocd_chart_version }}
+          --values {{ k8s_argocd_values_file }}
+          --wait --timeout 10m
+      changed_when: true
+      when: >-
+        k8s_argocd_values is changed
+        or (k8s_argocd_release.stdout | from_json | map(attribute='chart') | list)
+        != ['argo-cd-' ~ k8s_argocd_chart_version]
+
+    - name: Wait for the Argo CD deployments
+      ansible.builtin.command:
+        cmd: "kubectl -n {{ k8s_argocd_namespace }} wait --for=condition=Available deployment --all --timeout=5m"
+      changed_when: false
+
+    - name: Wait for the application controller
+      ansible.builtin.command:
+        cmd: "kubectl -n {{ k8s_argocd_namespace }} rollout status statefulset/argocd-application-controller --timeout=5m"
+      changed_when: false
+
+    - name: Apply the root application
+      ansible.builtin.command:
+        cmd: "kubectl apply -f {{ k8s_argocd_root_app }}"
+      register: k8s_argocd_root
+      changed_when: "'unchanged' not in k8s_argocd_root.stdout"
+
+    - name: Wait for the root application to sync from GitHub
+      ansible.builtin.command:
+        cmd: >-
+          kubectl -n {{ k8s_argocd_namespace }} get application root
+          -o jsonpath={.status.sync.status}/{.status.health.status}
+      register: k8s_argocd_root_status
+      changed_when: false
+      retries: 30
+      delay: 10
+      until: k8s_argocd_root_status.stdout == 'Synced/Healthy'
+
+    - name: Report the result
+      ansible.builtin.debug:
+        msg:
+          - "Argo CD is running; the root application is Synced from GitHub (main)."
+          - "UI: kubectl -n {{ k8s_argocd_namespace }} port-forward svc/argocd-server 8080:443, then forward port 8080 in VS Code"
+          - "Login: admin / kubectl -n {{ k8s_argocd_namespace }} get secret argocd-initial-admin-secret -o jsonpath={.data.password} | base64 -d"

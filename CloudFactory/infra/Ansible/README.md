@@ -322,6 +322,39 @@ kubectl -n kube-system port-forward svc/hubble-ui 12000:80
 
 Then open `http://localhost:12000` in a browser on the same machine.
 
+#### Argo CD
+
+Installs Argo CD and applies the **root application** (`CloudFactory/infra/Kubernetes/bootstrap/root-app.yaml`). From then on, every component in the cluster is an Argo CD `Application` file in `CloudFactory/infra/Kubernetes/apps/`, deployed from Git. Ansible only installs what must exist before Argo CD can run: Cilium and Argo CD itself.
+
+**Merge to `main` before running.** The root application follows `main`, so the `apps/` folder must exist there, or the play waits and fails at the sync check.
+
+```bash
+uv run ansible-playbook playbooks/k8s_argocd.yml
+```
+
+| Setting | Value |
+|---|---|
+| Chart | `argo/argo-cd` 10.20.4 (Argo CD v3.6.4, tested by Argo CD on Kubernetes 1.34–1.37) |
+| Namespace | `argocd` |
+| Disabled | Dex (single sign-on) and notifications, unused in a single-admin lab |
+| Root application | Watches `CloudFactory/infra/Kubernetes/apps` on `main`; automated sync with prune and self-heal |
+
+Prune and self-heal mean Git wins: deleting an `Application` file removes that component, and manual changes to managed resources are reverted.
+
+UI, until Envoy Gateway provides `argocd.cloud-factory`:
+
+```bash
+kubectl -n argocd port-forward svc/argocd-server 8080:443
+```
+
+Forward port 8080 in VS Code's **Ports** tab, open `https://localhost:8080` and accept the self-signed certificate warning. Log in as `admin` with:
+
+```bash
+kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
+```
+
+Change the password under **User Info**, then delete the initial secret: `kubectl -n argocd delete secret argocd-initial-admin-secret`.
+
 #### PostgreSQL, Patroni and etcd
 
 Installs the database stack on `patroni` hosts. Does **not** run `initdb`, bootstrap etcd, or start any service — those are post-clone steps.
@@ -623,6 +656,7 @@ Because sources are never unregistered, their entries remain in the Red Hat port
 | Kubernetes | 1.37.2 | `pkgs.k8s.io/core:/stable:/v1.37` |
 | CRI-O | 1.37.3 | `download.opensuse.org/repositories/isv:/cri-o:/stable:/v1.37` |
 | Cilium | 1.20.5 | `helm.cilium.io` (Helm chart) |
+| Argo CD | 3.6.4 | `argoproj.github.io/argo-helm` (chart `argo-cd` 10.20.4) |
 | PostgreSQL | 18.6-4PGDG.rhel10.2 | PGDG |
 | Patroni | 4.1.5-1PGDG.rhel10.2 | PGDG (`patroni-etcd`) |
 | TimescaleDB | *pin after first install* | `packagecloud.io/timescale/timescaledb` |

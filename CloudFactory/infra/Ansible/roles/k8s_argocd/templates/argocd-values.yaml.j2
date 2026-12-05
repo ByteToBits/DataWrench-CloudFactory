@@ -1,0 +1,11 @@
+# Managed by Ansible (roles/k8s_argocd). Helm values for the argo/argo-cd chart.
+
+global:
+  domain: {{ k8s_argocd_domain }}
+
+# Single-admin lab: no single sign-on and no Slack or email notifications.
+# Both can be enabled later; leaving them off saves two pods.
+dex:
+  enabled: false
+notifications:
+  enabled: false
