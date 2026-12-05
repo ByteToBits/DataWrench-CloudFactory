@@ -1,0 +1,17 @@
+---
+k8s_cilium_version: "1.20.5"
+k8s_cilium_chart_repo: https://helm.cilium.io/
+
+# Runs on the Ansible control node with the admin kubeconfig from playbooks/k8s_cluster.yml
+k8s_cilium_kubeconfig: "{{ lookup('ansible.builtin.env', 'HOME') }}/.kube/cf-mes.conf"
+k8s_cilium_values_file: "{{ lookup('ansible.builtin.env', 'HOME') }}/.kube/cf-mes-cilium-values.yaml"
+
+# Lowercase letters, digits and dashes. The ID only matters if clusters are ever meshed together.
+k8s_cilium_cluster_name: cf-mes
+k8s_cilium_cluster_id: 1
+
+# The API VIP as an IP, not a name: Cilium starts before CoreDNS exists, so it cannot resolve names yet
+k8s_cilium_api_host: 10.8.101.10
+k8s_cilium_api_port: 8443
+
+k8s_cilium_operator_replicas: 2

@@ -1,0 +1,34 @@
+# Managed by Ansible (roles/k8s_cilium). Helm values for the cilium/cilium chart.
+
+cluster:
+  name: {{ k8s_cilium_cluster_name }}
+  id: {{ k8s_cilium_cluster_id }}
+
+k8sServiceHost: {{ k8s_cilium_api_host }}
+k8sServicePort: {{ k8s_cilium_api_port }}
+
+# kube-proxy stays for now and handles Services. Switching this to true is a later, planned migration.
+kubeProxyReplacement: "false"
+
+# Pod addresses come from each node's /24 inside the cluster's pod range (10.80.96.0/20),
+# assigned by Kubernetes. Cilium's own default range (10.0.0.0/8) would overlap the 10.8.x VLANs.
+ipam:
+  mode: kubernetes
+
+# Pod traffic between nodes travels inside VXLAN (UDP 8472) over VLAN 101
+routingMode: tunnel
+tunnelProtocol: vxlan
+
+# Classic veth pod interfaces (the chart default), pinned so a future default change cannot switch it
+bpf:
+  datapathMode: veth
+
+operator:
+  replicas: {{ k8s_cilium_operator_replicas }}
+
+hubble:
+  enabled: true
+  relay:
+    enabled: true
+  ui:
+    enabled: true

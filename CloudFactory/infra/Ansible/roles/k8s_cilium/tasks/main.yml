@@ -1,0 +1,87 @@
+---
+# Installs Cilium (network plugin) and Hubble (network observability) with Helm, from the
+# Ansible control node. Nodes turn Ready and CoreDNS starts once this completes.
+# Re-runs only call Helm when the chart version or the values change.
+
+- name: Install or update Cilium
+  environment:
+    KUBECONFIG: "{{ k8s_cilium_kubeconfig }}"
+  block:
+    - name: Check helm and kubectl are installed
+      ansible.builtin.command:
+        cmd: "{{ item }}"
+      loop:
+        - helm version --short
+        - kubectl version --client
+      changed_when: false
+
+    - name: Require the cluster to answer
+      ansible.builtin.command:
+        cmd: kubectl get --raw /readyz
+      register: k8s_cilium_readyz
+      changed_when: false
+      failed_when: k8s_cilium_readyz.stdout != 'ok'
+
+    - name: Add the Cilium chart repository
+      ansible.builtin.command:
+        cmd: "helm repo add cilium {{ k8s_cilium_chart_repo }} --force-update"
+      changed_when: false
+
+    - name: Refresh the Cilium chart index
+      ansible.builtin.command:
+        cmd: helm repo update cilium
+      changed_when: false
+
+    - name: Write the Cilium values
+      ansible.builtin.template:
+        src: cilium-values.yaml.j2
+        dest: "{{ k8s_cilium_values_file }}"
+        mode: "0644"
+      register: k8s_cilium_values
+
+    - name: Read the installed Cilium release
+      ansible.builtin.command:
+        cmd: helm list --namespace kube-system --filter '^cilium$' --output json
+      register: k8s_cilium_release
+      changed_when: false
+
+    - name: Install or upgrade Cilium
+      ansible.builtin.command:
+        cmd: >-
+          helm upgrade --install cilium cilium/cilium
+          --namespace kube-system
+          --version {{ k8s_cilium_version }}
+          --values {{ k8s_cilium_values_file }}
+          --wait --timeout 10m
+      changed_when: true
+      when: >-
+        k8s_cilium_values is changed
+        or (k8s_cilium_release.stdout | from_json | map(attribute='chart') | list)
+        != ['cilium-' ~ k8s_cilium_version]
+
+    - name: Wait for the Cilium agents on every node
+      ansible.builtin.command:
+        cmd: kubectl -n kube-system rollout status daemonset/cilium --timeout=10m
+      changed_when: false
+
+    - name: Wait for every node to become Ready
+      ansible.builtin.command:
+        cmd: kubectl wait --for=condition=Ready nodes --all --timeout=5m
+      changed_when: false
+
+    - name: Wait for CoreDNS, the operator and Hubble
+      ansible.builtin.command:
+        cmd: "kubectl -n kube-system rollout status deployment/{{ item }} --timeout=5m"
+      loop:
+        - coredns
+        - cilium-operator
+        - hubble-relay
+        - hubble-ui
+      changed_when: false
+
+    - name: Report the result
+      ansible.builtin.debug:
+        msg:
+          - "Cilium {{ k8s_cilium_version }} is running and every node is Ready."
+          - "Test it:   cilium connectivity test"
+          - "Hubble UI: kubectl -n kube-system port-forward svc/hubble-ui 12000:80  →  http://localhost:12000"
