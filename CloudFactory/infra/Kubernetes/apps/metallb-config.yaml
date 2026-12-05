@@ -1,0 +1,31 @@
+# MetalLB address pools and announcements (../manifests/metallb).
+# Separate from the chart so the pools apply after MetalLB's CRDs and webhook exist;
+# until then the sync fails and retries.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: metallb-config
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/ByteToBits/DataWrench-CloudFactory.git
+    targetRevision: main
+    path: CloudFactory/infra/Kubernetes/manifests/metallb
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: metallb-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - SkipDryRunOnMissingResource=true
+    retry:
+      limit: 10
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 5m

@@ -1,0 +1,25 @@
+# The application VIP. autoAssign is off, so a service only gets this address by asking for it
+# explicitly (annotation metallb.io/loadBalancerIPs: 10.8.101.100). Envoy Gateway will be that service.
+apiVersion: metallb.io/v1beta1
+kind: IPAddressPool
+metadata:
+  name: mes-gateway
+  namespace: metallb-system
+spec:
+  addresses:
+    - 10.8.101.100/32
+  autoAssign: false
+---
+# Announce the pool on VLAN 101 from workers only, keeping application traffic off the control planes
+apiVersion: metallb.io/v1beta1
+kind: L2Advertisement
+metadata:
+  name: vlan101-workers
+  namespace: metallb-system
+spec:
+  ipAddressPools:
+    - mes-gateway
+  nodeSelectors:
+    - matchExpressions:
+        - key: node-role.kubernetes.io/control-plane
+          operator: DoesNotExist

@@ -1,0 +1,30 @@
+# The cluster's internal certificate authority (../manifests/cert-manager).
+# Applies after cert-manager's CRDs and webhook exist; until then the sync fails and retries.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cert-manager-config
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/ByteToBits/DataWrench-CloudFactory.git
+    targetRevision: main
+    path: CloudFactory/infra/Kubernetes/manifests/cert-manager
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: cert-manager
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - SkipDryRunOnMissingResource=true
+    retry:
+      limit: 10
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 5m

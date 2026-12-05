@@ -1,0 +1,41 @@
+# Internal certificate authority for *.cloud-factory names, which public CAs cannot issue for.
+# 1. A self-signed issuer creates the CA certificate once.
+# 2. The CA issuer (cf-internal-ca) then signs every service certificate in the cluster.
+# Trust the CA once on each client: kubectl -n cert-manager get secret cf-internal-ca -o jsonpath='{.data.ca\.crt}' | base64 -d
+# The CA key exists only in this cluster. Rebuilding the cluster creates a new CA that clients must trust again.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: selfsigned-bootstrap
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: cf-internal-ca
+  namespace: cert-manager
+spec:
+  isCA: true
+  commonName: Cloud Factory Internal CA
+  subject:
+    organizations:
+      - Cloud Factory
+  secretName: cf-internal-ca
+  duration: 87600h      # 10 years
+  renewBefore: 720h     # 30 days
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: selfsigned-bootstrap
+    kind: ClusterIssuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: cf-internal-ca
+spec:
+  ca:
+    secretName: cf-internal-ca
