@@ -277,6 +277,51 @@ If a join fails, the output is hidden because it contains the join token. Re-run
 
 The HAProxy status page is on `http://<control-plane>:7000/` and shows which API servers are healthy.
 
+#### Cilium and Hubble
+
+Installs the network plugin. Runs on the **control node** (WSL), not on the cluster nodes: Helm and kubectl use `~/.kube/cf-mes.conf`. Until this has run, every node is `NotReady` and CoreDNS is `Pending`.
+
+```bash
+uv run ansible-playbook playbooks/k8s_cilium.yml
+```
+
+Needs `helm` and `kubectl` on the control node. Re-runs only call Helm when the chart version or the values change.
+
+| Setting | Value | Why |
+|---|---|---|
+| Version | 1.20.5 | `roles/k8s_cilium/defaults/main.yml` |
+| kube-proxy | kept (`kubeProxyReplacement: "false"`) | Services use kube-proxy's iptables rules; replacing it is a later, planned step |
+| IPAM | `kubernetes` | Pod addresses come from each node's `/24` in `10.80.96.0/20`. Cilium's own default range, `10.0.0.0/8`, would overlap the `10.8.x` VLANs |
+| Between nodes | VXLAN, UDP 8472, over VLAN 101 | Needs no switch or FortiGate changes |
+| API endpoint | `10.8.101.10:8443` as an IP | Cilium starts before CoreDNS, so it cannot resolve the API name |
+| Hubble | relay and UI enabled | Network flow visibility |
+
+The rendered Helm values are kept at `~/.kube/cf-mes-cilium-values.yaml` for reference.
+
+Verify with the Cilium CLI (install once on the control node):
+
+```bash
+CILIUM_CLI_VERSION=$(curl -s https://raw.githubusercontent.com/cilium/cilium-cli/main/stable.txt)
+curl -L --fail --remote-name-all https://github.com/cilium/cilium-cli/releases/download/${CILIUM_CLI_VERSION}/cilium-linux-amd64.tar.gz{,.sha256sum}
+sha256sum --check cilium-linux-amd64.tar.gz.sha256sum
+sudo tar xzvfC cilium-linux-amd64.tar.gz /usr/local/bin
+rm cilium-linux-amd64.tar.gz{,.sha256sum}
+
+cilium status --wait
+cilium connectivity test
+kubectl delete namespace cilium-test-1
+```
+
+The connectivity test deploys test pods and checks pod-to-pod, pod-to-service, network policy and outbound traffic. A few internet tests (to `1.1.1.1` and `one.one.one.one`) fail if the FortiGate blocks VLAN 101 from reaching them — that reflects the firewall, not Cilium.
+
+Hubble UI, from the control node:
+
+```bash
+kubectl -n kube-system port-forward svc/hubble-ui 12000:80
+```
+
+Then open `http://localhost:12000` in a browser on the same machine.
+
 #### PostgreSQL, Patroni and etcd
 
 Installs the database stack on `patroni` hosts. Does **not** run `initdb`, bootstrap etcd, or start any service — those are post-clone steps.
@@ -577,6 +622,7 @@ Because sources are never unregistered, their entries remain in the Red Hat port
 |---|---|---|
 | Kubernetes | 1.37.2 | `pkgs.k8s.io/core:/stable:/v1.37` |
 | CRI-O | 1.37.3 | `download.opensuse.org/repositories/isv:/cri-o:/stable:/v1.37` |
+| Cilium | 1.20.5 | `helm.cilium.io` (Helm chart) |
 | PostgreSQL | 18.6-4PGDG.rhel10.2 | PGDG |
 | Patroni | 4.1.5-1PGDG.rhel10.2 | PGDG (`patroni-etcd`) |
 | TimescaleDB | *pin after first install* | `packagecloud.io/timescale/timescaledb` |
