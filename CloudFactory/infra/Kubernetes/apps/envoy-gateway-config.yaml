@@ -1,0 +1,30 @@
+# The cluster's gateway on 10.8.101.100: certificates, listeners and routes (../manifests/envoy-gateway).
+# Applies after Envoy Gateway's CRDs exist; until then the sync fails and retries.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: envoy-gateway-config
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/ByteToBits/DataWrench-CloudFactory.git
+    targetRevision: main
+    path: CloudFactory/infra/Kubernetes/manifests/envoy-gateway
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: envoy-gateway-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - SkipDryRunOnMissingResource=true
+    retry:
+      limit: 10
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 5m

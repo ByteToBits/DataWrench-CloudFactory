@@ -1,0 +1,27 @@
+# Envoy Gateway: the controller that turns Gateway API resources (Gateway, HTTPRoute) into Envoy proxies.
+# Also installs the Gateway API and Envoy Gateway CRDs. Gateway, routes and certificates live in
+# ../manifests/envoy-gateway (envoy-gateway-config.yaml).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: envoy-gateway
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    # Public OCI chart (oci://docker.io/envoyproxy/gateway-helm); Argo CD takes it without the oci:// prefix
+    repoURL: registry-1.docker.io/envoyproxy
+    chart: gateway-helm
+    targetRevision: v1.10.0
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: envoy-gateway-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true   # the Gateway API CRDs are too large for client-side apply

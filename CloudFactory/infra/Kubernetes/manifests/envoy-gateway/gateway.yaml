@@ -1,0 +1,82 @@
+# How the Envoy proxies run: 2 replicas spread across workers, behind a LoadBalancer service
+# that claims the application VIP from MetalLB's mes-gateway pool.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: cf-gateway-proxy
+  namespace: envoy-gateway-system
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        replicas: 2
+        pod:
+          topologySpreadConstraints:
+            - maxSkew: 1
+              topologyKey: kubernetes.io/hostname
+              whenUnsatisfiable: ScheduleAnyway
+              labelSelector:
+                matchLabels:
+                  gateway.envoyproxy.io/owning-gateway-name: cf-gateway
+      envoyPDB:
+        minAvailable: 1   # draining a worker never takes both proxies down
+      envoyService:
+        annotations:
+          metallb.io/loadBalancerIPs: 10.8.101.100
+        # Answer only on nodes running a proxy, and keep the client's real IP in logs
+        externalTrafficPolicy: Local
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: envoy
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+  parametersRef:
+    group: gateway.envoyproxy.io
+    kind: EnvoyProxy
+    name: cf-gateway-proxy
+    namespace: envoy-gateway-system
+---
+# One HTTPS listener per hostname, each with its own certificate from cf-internal-ca.
+# No port 80 listener: only HTTPS is allowed through the FortiGate.
+# Each listener accepts routes only from the namespace of the app it serves.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: cf-gateway
+  namespace: envoy-gateway-system
+spec:
+  gatewayClassName: envoy
+  listeners:
+    - name: https-hubble-ui
+      hostname: hubble-ui.cloud-factory
+      port: 443
+      protocol: HTTPS
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: hubble-ui-tls
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+    - name: https-argo-cd
+      hostname: argo-cd.cloud-factory
+      port: 443
+      protocol: HTTPS
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: argo-cd-tls
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              kubernetes.io/metadata.name: argocd
