@@ -1,0 +1,21 @@
+# The one Application created by hand (by playbooks/k8s_argocd.yml).
+# It watches ../apps on main: every Application manifest committed there is created,
+# updated or removed by Argo CD automatically ("app of apps").
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: root
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/ByteToBits/DataWrench-CloudFactory.git
+    targetRevision: main
+    path: CloudFactory/infra/Kubernetes/apps
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true      # an Application file deleted from apps/ is deleted from the cluster
+      selfHeal: true   # manual changes to these Applications are reverted to match Git
