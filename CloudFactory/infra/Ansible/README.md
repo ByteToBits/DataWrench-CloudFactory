@@ -595,7 +595,7 @@ openssl req -new -x509 -key root/root-ca.key -sha256 -days 3650 -config root/roo
 
 #### HashiCorp Vault
 
-Installs Vault Community Edition on `cf-vault-01` (VLAN 105, 10.8.105.11): pinned binary with a verified checksum, integrated (Raft) storage, TLS 1.3 with a certificate from the root CA, ufw (SSH and port 8200 from the Developer VLAN only) and a hardened systemd unit. Vault is left uninitialised; initialising and unsealing are done by hand.
+Installs Vault Community Edition on `cf-vault-01` (VLAN 105, 10.8.105.11): pinned binary with a verified checksum, integrated (Raft) storage, TLS 1.3 with a certificate from the root CA, ufw (SSH and port 8200 from the Developer VLAN only) a hardened systemd unit, and SSH with keys only (no passwords) on this VM. Vault is left uninitialised; initialising and unsealing are done by hand.
 
 Before the first run:
 
@@ -665,6 +665,50 @@ Verify from WSL:
 ```bash
 curl --cacert ~/pki/root/root-ca.crt https://cf-vault-01.cloud-factory:8200/v1/sys/health
 ```
+
+##### Admin login and revoking the root token
+
+The initial root token can do anything and never expires, so it is replaced by a named login and revoked. Logged in with the root token:
+
+```bash
+cat > /tmp/admin.hcl <<'EOF'
+path "*" {
+  capabilities = ["create", "read", "update", "delete", "list", "sudo"]
+}
+EOF
+vault policy write admin /tmp/admin.hcl && rm /tmp/admin.hcl
+
+vault auth enable userpass
+vault auth tune -default-lease-ttl=8h -max-lease-ttl=24h userpass/
+read -rsp "New Vault password: " VPW; echo
+vault write auth/userpass/users/cloudfactoryadmin policies=admin password="$VPW"
+unset VPW
+
+vault login -method=userpass username=cloudfactoryadmin
+vault token lookup | grep -E "display_name|policies"   # policies [admin default]
+
+vault login                   # root token, one last time
+vault token revoke -self
+vault login -method=userpass username=cloudfactoryadmin
+```
+
+If a root token is ever needed again, create one with 3 unseal keys: `vault operator generate-root -init`, then `vault operator generate-root` three times, then `vault operator generate-root -decode=<encoded> -otp=<otp>`. Revoke it when done.
+
+##### Backups (Raft snapshots)
+
+A snapshot holds all of Vault's data, still encrypted: it can only be restored together with the unseal keys.
+
+```bash
+# On the VM
+vault operator raft snapshot save ~/vault-$(date +%F).snap
+
+# From WSL
+scp -i ~/.ssh/cf_homelab cloudfactoryadmin@cf-vault-01.cloud-factory:vault-*.snap /mnt/c/Users/ASUS/Downloads/
+```
+
+Upload it to Google Drive (`Cloud Factory/Backups/Vault`), then delete the copies in Downloads and on the VM. Take one after every significant change until scheduled snapshots to CF-NAS-01 are set up.
+
+Restore (on a freshly installed, initialised and unsealed Vault): `vault operator raft snapshot restore -force <file>.snap`, then unseal with the **original** unseal keys.
 
 ***
 

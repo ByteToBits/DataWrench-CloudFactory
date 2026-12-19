@@ -270,6 +270,23 @@
     group: root
     mode: "0644"
 
+# --- SSH ----------------------------------------------------------------------------------
+
+# Read before 10-hardening.conf and cloud-init's file: sshd keeps the first value it finds.
+- name: Allow SSH with keys only on the Vault VM
+  ansible.builtin.copy:
+    content: |
+      # Managed by Ansible (vault_server)
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+    dest: /etc/ssh/sshd_config.d/01-vault-keys-only.conf
+    owner: root
+    group: root
+    mode: "0600"
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Restart SSH
+
 # --- Firewall -----------------------------------------------------------------------------
 
 - name: Read the address this Ansible run connects from
