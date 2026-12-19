@@ -1,0 +1,30 @@
+# {{ ansible_managed }}
+# Single-node Vault with integrated (Raft) storage. Storage is encrypted with AES-256-GCM.
+
+ui            = true
+cluster_name  = "cf-vault"
+api_addr      = "https://{{ vault_server_fqdn }}:{{ vault_server_api_port }}"
+cluster_addr  = "https://{{ vault_server_ip }}:{{ vault_server_cluster_port }}"
+
+# Recommended with integrated storage (memory-mapped files). Swap is off on this VM instead.
+disable_mlock = true
+
+storage "raft" {
+  path    = "{{ vault_server_data_dir }}"
+  node_id = "{{ inventory_hostname }}"
+}
+
+listener "tcp" {
+  address         = "0.0.0.0:{{ vault_server_api_port }}"
+  cluster_address = "0.0.0.0:{{ vault_server_cluster_port }}"
+  tls_cert_file   = "{{ vault_server_tls_dir }}/vault.crt"
+  tls_key_file    = "{{ vault_server_tls_dir }}/vault.key"
+  # TLS 1.3 only: lets Go clients use the hybrid post-quantum key exchange (X25519MLKEM768)
+  tls_min_version = "tls13"
+}
+
+# Metrics for Prometheus on CF-METRICS-01 (scraped once its firewall rule exists)
+telemetry {
+  disable_hostname          = true
+  prometheus_retention_time = "12h"
+}

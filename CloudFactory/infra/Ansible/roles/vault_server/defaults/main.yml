@@ -1,0 +1,36 @@
+---
+# HashiCorp Vault Community Edition, single node with integrated (Raft) storage.
+# Pinned with the checksum from releases.hashicorp.com/vault/<version>/vault_<version>_SHA256SUMS.
+vault_server_version: "2.2.2"
+vault_server_zip_sha256: "5700edf139113609962fe371af7d2a53de8ecb720d545dc39b43de204515d3c4"
+vault_server_download_url: >-
+  https://releases.hashicorp.com/vault/{{ vault_server_version }}/vault_{{ vault_server_version }}_linux_amd64.zip
+
+# Names and address in the server certificate. Only names under cloud-factory and
+# IPs in 10.8.0.0/16 are allowed by the root CA's name constraints: never localhost or 127.0.0.1.
+vault_server_fqdn: "{{ inventory_hostname }}.cloud-factory"
+vault_server_alt_names:
+  - vault.cloud-factory
+vault_server_ip: "{{ ansible_host }}"
+vault_server_api_port: 8200
+vault_server_cluster_port: 8201
+
+# Who may reach the VM. SSH and the Vault API from the Developer VLAN only for now.
+# Add the Kubernetes workers to vault_server_api_sources when External Secrets is installed.
+vault_server_ssh_sources:
+  - 10.8.20.0/24
+vault_server_api_sources:
+  - 10.8.20.0/24
+
+# Paths on the Vault VM
+vault_server_config_dir: /etc/vault.d
+vault_server_home: /opt/vault
+vault_server_data_dir: /opt/vault/data
+vault_server_audit_dir: /opt/vault/audit
+vault_server_tls_dir: /opt/vault/tls
+
+# Paths on the Ansible control node (WSL). The PKI stays outside the repo: never commit it.
+vault_server_pki_dir: "{{ lookup('ansible.builtin.env', 'HOME') }}/pki"
+vault_server_root_ca: "{{ vault_server_pki_dir }}/root/root-ca.crt"
+vault_server_csr_local: "{{ vault_server_pki_dir }}/csr/{{ inventory_hostname }}.csr"
+vault_server_cert_local: "{{ vault_server_pki_dir }}/issued/{{ inventory_hostname }}.crt"

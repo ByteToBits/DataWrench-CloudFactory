@@ -1,0 +1,13 @@
+---
+# A restart seals Vault: it must be unsealed again by hand (3 of the 5 unseal keys).
+- name: Restart Vault
+  ansible.builtin.systemd:
+    name: vault
+    state: restarted
+    daemon_reload: true
+
+# SIGHUP makes Vault re-read its TLS certificate and reopen the audit log, without sealing.
+- name: Reload Vault
+  ansible.builtin.systemd:
+    name: vault
+    state: reloaded

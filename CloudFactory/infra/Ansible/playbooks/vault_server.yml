@@ -1,0 +1,8 @@
+---
+# Installs HashiCorp Vault on CF-VAULT-01. Run twice the first time: the first run stops after
+# copying the certificate signing request to ~/pki/csr/ for you to sign with the root CA.
+- name: Install HashiCorp Vault
+  hosts: vault
+  become: true
+  roles:
+    - vault_server

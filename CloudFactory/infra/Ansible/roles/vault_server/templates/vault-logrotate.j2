@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+# Vault reopens the audit log on SIGHUP, so no copytruncate is needed.
+{{ vault_server_audit_dir }}/*.log {
+    daily
+    rotate 30
+    compress
+    delaycompress
+    missingok
+    notifempty
+    su vault vault
+    create 0600 vault vault
+    postrotate
+        /usr/bin/pkill -HUP -x -u vault vault || true
+    endscript
+}

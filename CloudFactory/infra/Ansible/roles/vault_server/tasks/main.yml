@@ -1,0 +1,352 @@
+---
+# Installs HashiCorp Vault on a dedicated Ubuntu VM: pinned binary, Raft storage, TLS from the
+# Cloud Factory root CA, ufw, hardened systemd unit. Vault is left uninitialised and sealed:
+# `vault operator init` and unsealing are done by hand (see the README).
+#
+# Certificate flow: the private key is created on the VM and never leaves it. The first run
+# fetches a CSR to ~/pki/csr/ and stops; sign it with the root CA in WSL, then run again.
+
+- name: Require Ubuntu
+  ansible.builtin.assert:
+    that: ansible_facts['distribution'] == 'Ubuntu'
+    fail_msg: "vault_server supports Ubuntu only (found {{ ansible_facts['distribution'] }})"
+
+- name: Read active swap
+  ansible.builtin.command:
+    cmd: swapon --noheadings --show
+  register: vault_server_swap
+  changed_when: false
+
+- name: Require swap to be off
+  ansible.builtin.assert:
+    that: vault_server_swap.stdout | length == 0
+    fail_msg: >-
+      Swap is on. Vault keeps secrets in memory and runs with disable_mlock, so swap must be off:
+      swapoff -a, comment out the swap line in /etc/fstab, delete /swap.img.
+
+- name: Require the root CA in WSL
+  ansible.builtin.stat:
+    path: "{{ vault_server_root_ca }}"
+  delegate_to: localhost
+  become: false
+  register: vault_server_root_ca_file
+
+- name: Stop if the root CA is missing
+  ansible.builtin.assert:
+    that: vault_server_root_ca_file.stat.exists
+    fail_msg: "No root CA at {{ vault_server_root_ca }}. Create it first (README: Root CA)."
+
+- name: Install packages
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - python3-cryptography
+      - ufw
+      - unzip
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create the vault group
+  ansible.builtin.group:
+    name: vault
+    system: true
+
+- name: Create the vault user
+  ansible.builtin.user:
+    name: vault
+    group: vault
+    system: true
+    shell: /usr/sbin/nologin
+    home: "{{ vault_server_home }}"
+    create_home: false
+
+- name: Create directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: vault
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ vault_server_home }}", owner: root, mode: "0755" }
+    - { path: "{{ vault_server_data_dir }}", owner: vault, mode: "0700" }
+    - { path: "{{ vault_server_audit_dir }}", owner: vault, mode: "0700" }
+    - { path: "{{ vault_server_tls_dir }}", owner: root, mode: "0750" }
+    - { path: "{{ vault_server_config_dir }}", owner: root, mode: "0750" }
+
+# --- Binary -------------------------------------------------------------------------------
+
+- name: Read the installed Vault version
+  ansible.builtin.command:
+    cmd: /usr/local/bin/vault version
+  register: vault_server_installed
+  changed_when: false
+  failed_when: false
+
+- name: Install Vault {{ vault_server_version }}
+  when: ('Vault v' ~ vault_server_version ~ ' ') not in (vault_server_installed.stdout | default('') ~ ' ')
+  notify: Restart Vault
+  block:
+    - name: Download the Vault zip (checksum verified)
+      ansible.builtin.get_url:
+        url: "{{ vault_server_download_url }}"
+        dest: "/tmp/vault_{{ vault_server_version }}.zip"
+        checksum: "sha256:{{ vault_server_zip_sha256 }}"
+        mode: "0600"
+
+    - name: Unpack the Vault binary
+      ansible.builtin.unarchive:
+        src: "/tmp/vault_{{ vault_server_version }}.zip"
+        dest: /usr/local/bin
+        include: [vault]
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Remove the zip
+      ansible.builtin.file:
+        path: "/tmp/vault_{{ vault_server_version }}.zip"
+        state: absent
+
+# --- TLS ----------------------------------------------------------------------------------
+
+- name: Trust the Cloud Factory root CA on the VM
+  ansible.builtin.copy:
+    src: "{{ vault_server_root_ca }}"
+    dest: /usr/local/share/ca-certificates/cloud-factory-root-ca.crt
+    owner: root
+    group: root
+    mode: "0644"
+  register: vault_server_ca_copy
+
+- name: Look for the root CA in the system trust store
+  ansible.builtin.stat:
+    path: /etc/ssl/certs/cloud-factory-root-ca.pem
+  register: vault_server_ca_linked
+
+# Run straight away (not as a handler): the first run ends early, before handlers would run.
+- name: Add the root CA to the system trust store
+  ansible.builtin.command:
+    cmd: update-ca-certificates
+  changed_when: true
+  when: vault_server_ca_copy is changed or not vault_server_ca_linked.stat.exists
+
+- name: Create the TLS private key on the VM (never leaves it)
+  community.crypto.openssl_privatekey:
+    path: "{{ vault_server_tls_dir }}/vault.key"
+    type: ECC
+    curve: secp256r1
+    owner: root
+    group: vault
+    mode: "0640"
+
+- name: Create the certificate signing request
+  community.crypto.openssl_csr:
+    path: "{{ vault_server_tls_dir }}/vault.csr"
+    privatekey_path: "{{ vault_server_tls_dir }}/vault.key"
+    common_name: "{{ vault_server_fqdn }}"
+    subject_alt_name: >-
+      {{ (['DNS:' ~ vault_server_fqdn] + (vault_server_alt_names | map('regex_replace', '^', 'DNS:') | list)
+      + ['IP:' ~ vault_server_ip]) }}
+    key_usage: [digitalSignature]
+    key_usage_critical: true
+    extended_key_usage: [serverAuth]
+    basic_constraints: ["CA:FALSE"]
+    basic_constraints_critical: true
+    owner: root
+    group: vault
+    mode: "0644"
+
+- name: Copy the CSR to WSL for signing
+  ansible.builtin.fetch:
+    src: "{{ vault_server_tls_dir }}/vault.csr"
+    dest: "{{ vault_server_csr_local }}"
+    flat: true
+
+- name: Look for the signed certificate in WSL
+  ansible.builtin.stat:
+    path: "{{ vault_server_cert_local }}"
+  delegate_to: localhost
+  become: false
+  register: vault_server_cert_file
+
+- name: Stop here until the CSR is signed
+  when: not vault_server_cert_file.stat.exists
+  block:
+    - name: Explain the next step
+      ansible.builtin.debug:
+        msg:
+          - "CSR saved to {{ vault_server_csr_local }}"
+          - "Sign it with the root CA (README: Signing the Vault certificate), save the result as"
+          - "{{ vault_server_cert_local }}, then run this playbook again."
+
+    - name: End this host's run
+      ansible.builtin.meta: end_host
+
+- name: Check the certificate belongs to this VM's key
+  ansible.builtin.shell:
+    cmd: >-
+      diff <(openssl req -in {{ vault_server_csr_local | quote }} -noout -pubkey)
+      <(openssl x509 -in {{ vault_server_cert_local | quote }} -noout -pubkey)
+    executable: /bin/bash
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  register: vault_server_cert_key_match
+  failed_when: vault_server_cert_key_match.rc != 0
+
+- name: Check the certificate was issued by the root CA
+  ansible.builtin.command:
+    cmd: openssl verify -CAfile {{ vault_server_root_ca | quote }} {{ vault_server_cert_local | quote }}
+  delegate_to: localhost
+  become: false
+  changed_when: false
+
+- name: Check the certificate is valid for at least 30 more days
+  ansible.builtin.command:
+    cmd: openssl x509 -in {{ vault_server_cert_local | quote }} -noout -checkend 2592000
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  register: vault_server_cert_expiry
+  failed_when: false
+
+- name: Warn when the certificate is about to expire
+  ansible.builtin.debug:
+    msg: "The Vault certificate expires within 30 days: sign a new one from the current CSR."
+  when: vault_server_cert_expiry.rc != 0
+
+- name: Install the signed certificate
+  ansible.builtin.copy:
+    src: "{{ vault_server_cert_local }}"
+    dest: "{{ vault_server_tls_dir }}/vault.crt"
+    owner: root
+    group: vault
+    mode: "0644"
+  notify: Reload Vault
+
+# --- Configuration and service ------------------------------------------------------------
+
+- name: Write the Vault configuration
+  ansible.builtin.template:
+    src: vault.hcl.j2
+    dest: "{{ vault_server_config_dir }}/vault.hcl"
+    owner: root
+    group: vault
+    mode: "0640"
+  notify: Restart Vault
+
+- name: Install the systemd unit
+  ansible.builtin.template:
+    src: vault.service.j2
+    dest: /etc/systemd/system/vault.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart Vault
+
+- name: Rotate the audit log
+  ansible.builtin.template:
+    src: vault-logrotate.j2
+    dest: /etc/logrotate.d/vault
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Point the Vault CLI at this server for every login shell
+  ansible.builtin.copy:
+    content: |
+      # Managed by Ansible
+      export VAULT_ADDR="https://{{ vault_server_fqdn }}:{{ vault_server_api_port }}"
+    dest: /etc/profile.d/vault.sh
+    owner: root
+    group: root
+    mode: "0644"
+
+# --- Firewall -----------------------------------------------------------------------------
+
+- name: Read the address this Ansible run connects from
+  ansible.builtin.command:
+    cmd: printenv SSH_CLIENT
+  become: false
+  changed_when: false
+  register: vault_server_ssh_client
+
+- name: Check the control node is inside an allowed SSH source
+  ansible.builtin.command:
+    argv: "{{ ['python3', '-c', vault_server_in_networks_py, vault_server_ssh_client.stdout.split()[0]] + vault_server_ssh_sources }}"
+  vars:
+    vault_server_in_networks_py: |
+      import ipaddress, sys
+      ip = ipaddress.ip_address(sys.argv[1])
+      sys.exit(0 if any(ip in ipaddress.ip_network(n) for n in sys.argv[2:]) else 1)
+  changed_when: false
+  register: vault_server_ssh_check
+  failed_when: false
+
+- name: Refuse to enable ufw if it would lock this run out
+  ansible.builtin.assert:
+    that: vault_server_ssh_check.rc == 0
+    fail_msg: >-
+      This run connects from {{ vault_server_ssh_client.stdout.split()[0] }}, which is not in vault_server_ssh_sources
+      ({{ vault_server_ssh_sources | join(', ') }}). Fix the list before ufw is turned on.
+
+- name: Allow SSH from the allowed sources
+  community.general.ufw:
+    rule: allow
+    proto: tcp
+    port: "22"
+    src: "{{ item }}"
+    comment: SSH
+  loop: "{{ vault_server_ssh_sources }}"
+
+- name: Allow the Vault API from the allowed sources
+  community.general.ufw:
+    rule: allow
+    proto: tcp
+    port: "{{ vault_server_api_port | string }}"
+    src: "{{ item }}"
+    comment: Vault API
+  loop: "{{ vault_server_api_sources }}"
+
+- name: Deny everything else inbound
+  community.general.ufw:
+    policy: deny
+    direction: incoming
+
+- name: Turn ufw on
+  community.general.ufw:
+    state: enabled
+
+- name: Apply pending restarts before checking Vault
+  ansible.builtin.meta: flush_handlers
+
+- name: Start Vault and enable it at boot
+  ansible.builtin.systemd:
+    name: vault
+    state: started
+    enabled: true
+    daemon_reload: true
+
+- name: Wait for the Vault API
+  ansible.builtin.wait_for:
+    host: "{{ vault_server_ip }}"
+    port: "{{ vault_server_api_port }}"
+    timeout: 60
+
+# 200 active, 429 standby, 501 not initialised, 503 sealed. Fails on TLS errors.
+- name: Ask Vault for its health over TLS
+  ansible.builtin.uri:
+    url: "https://{{ vault_server_fqdn }}:{{ vault_server_api_port }}/v1/sys/health"
+    ca_path: /usr/local/share/ca-certificates/cloud-factory-root-ca.crt
+    status_code: [200, 429, 501, 503]
+  register: vault_server_health
+
+- name: Show Vault's state
+  ansible.builtin.debug:
+    msg: >-
+      Vault {{ vault_server_health.json.version | default('?') }}:
+      initialized={{ vault_server_health.json.initialized }},
+      sealed={{ vault_server_health.json.sealed }}

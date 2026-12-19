@@ -10,4 +10,4 @@ all:
           vm_ids: [201, 202, 203, 204, 205]
         cf-hyp-03:
           ansible_host: 10.8.10.103
-          vm_ids: [301, 302, 303, 304]   # 305 (CF-EAP-03) not built yet
+          vm_ids: [301, 302, 303, 304, 307]   # 305 (CF-EAP-03) offline; 307 = CF-VAULT-01 (moves to CF-HYP-04 later)

@@ -557,6 +557,117 @@ Ubuntu ships Redis in `universe` and Valkey in `main`. This role uses Redis's of
 
 ***
 
+### Root CA
+
+The Cloud Factory root CA lives in WSL at `~/pki`, outside the repo. It signs the certificates for Vault and the network devices. **Never commit `~/pki`.** Back up `root/root-ca.key` and its passphrase offline, stored separately.
+
+```bash
+mkdir -p ~/pki/{root,issued,csr}
+chmod 700 ~/pki ~/pki/root
+cd ~/pki
+
+cat > root/root-ca.cnf <<'EOF'
+[ req ]
+distinguished_name = dn
+prompt             = no
+x509_extensions    = v3_root
+
+[ dn ]
+O  = Cloud Factory
+CN = Cloud Factory Root CA
+
+[ v3_root ]
+basicConstraints     = critical, CA:TRUE, pathlen:1
+keyUsage             = critical, keyCertSign, cRLSign
+subjectKeyIdentifier = hash
+nameConstraints      = critical, permitted;DNS:cloud-factory, permitted;DNS:cluster.local, permitted;IP:10.8.0.0/255.255.0.0, permitted;IP:10.80.0.0/255.255.0.0
+EOF
+
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -aes-256-cbc -out root/root-ca.key
+chmod 400 root/root-ca.key
+openssl req -new -x509 -key root/root-ca.key -sha256 -days 3650 -config root/root-ca.cnf -out root/root-ca.crt
+```
+
+- `pathlen:1` allows one intermediate CA below the root (Vault, later).
+- The name constraints limit the CA to `*.cloud-factory`, `*.cluster.local`, 10.8.0.0/16 and 10.80.0.0/16. A certificate for any other name, including `localhost` or `127.0.0.1`, fails verification.
+
+***
+
+#### HashiCorp Vault
+
+Installs Vault Community Edition on `cf-vault-01` (VLAN 105, 10.8.105.11): pinned binary with a verified checksum, integrated (Raft) storage, TLS 1.3 with a certificate from the root CA, ufw (SSH and port 8200 from the Developer VLAN only) and a hardened systemd unit. Vault is left uninitialised; initialising and unsealing are done by hand.
+
+Before the first run:
+
+- Root CA in `~/pki` (above).
+- FortiGate DNS record `CF-VAULT-01` → 10.8.105.11, and the policies *Developer VLAN to Vault* (SSH, TCP 8200) and *Vault to WAN* (HTTP, HTTPS).
+- Swap off on the VM; the role stops if it is on.
+- `community.crypto` installed: `uv run ansible-galaxy install -r requirements.yml`.
+
+The private key is created on the VM and never leaves it. The first run copies a certificate signing request to `~/pki/csr/cf-vault-01.csr` and stops:
+
+```bash
+uv run ansible-playbook playbooks/vault_server.yml
+```
+
+##### Signing the Vault certificate
+
+In WSL, valid for 397 days:
+
+```bash
+cd ~/pki
+cat > issued/cf-vault-01.ext <<'EOF'
+basicConstraints       = critical, CA:FALSE
+keyUsage               = critical, digitalSignature
+extendedKeyUsage       = serverAuth
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid
+subjectAltName         = DNS:cf-vault-01.cloud-factory, DNS:vault.cloud-factory, IP:10.8.105.11
+EOF
+
+openssl x509 -req -in csr/cf-vault-01.csr \
+  -CA root/root-ca.crt -CAkey root/root-ca.key -CAserial root/root-ca.srl -CAcreateserial \
+  -days 397 -sha256 -extfile issued/cf-vault-01.ext -out issued/cf-vault-01.crt
+
+openssl verify -CAfile root/root-ca.crt issued/cf-vault-01.crt
+```
+
+The extensions come from `issued/cf-vault-01.ext`, not from the CSR, so the CA decides what the certificate allows. Then run the playbook again. It checks the certificate matches the VM's key and the root CA, installs it, starts Vault and reports `initialized=False, sealed=True`.
+
+To renew, sign the same CSR again and rerun: the certificate is swapped with a reload, which does not seal Vault.
+
+##### Initialising and unsealing
+
+Once only, on the VM (`ssh cloudfactoryadmin@cf-vault-01.cloud-factory`; `VAULT_ADDR` is set at login):
+
+```bash
+vault operator init -key-shares=5 -key-threshold=3
+```
+
+This prints 5 unseal keys and the initial root token **once**. Store them in the password manager, never in Git or a file on the VM. Any 3 of the 5 keys unseal Vault:
+
+```bash
+vault operator unseal      # run 3 times, a different key each time
+vault status               # Sealed: false
+```
+
+Turn on the audit log (every request is recorded, with secrets hashed):
+
+```bash
+vault login                # root token, for now
+vault audit enable file file_path=/opt/vault/audit/vault-audit.log
+```
+
+**After every restart or reboot Vault starts sealed** and must be unsealed again with 3 keys. The playbook restarts Vault only when its version, configuration or unit file changes.
+
+Verify from WSL:
+
+```bash
+curl --cacert ~/pki/root/root-ca.crt https://cf-vault-01.cloud-factory:8200/v1/sys/health
+```
+
+***
+
 ### Sealing a VM for cloning
 
 Strips host identity so clones don't collide. **Destructive** — run only against the VM you intend to template.
