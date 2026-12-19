@@ -31,6 +31,10 @@ uv run ansible -i inventory/proxmox.yml proxmox -m command -a 'pvenode startall'
 # Full power-off: HYP-02 + HYP-03 → HYP-01 → FortiGate
 # Needs physical access to power back on (the FortiGate 61F has no power button)
 uv run ansible-playbook -i inventory/proxmox.yml playbooks/bulk_shutdown.yml -e confirm_shutdown=yes --ask-vault-pass
+
+# System Update
+uv run ansible-playbook playbooks/update_sys.yml
+
 ```
 
 **Power-on order after a full shutdown:** FortiGate → HYP-01 → HYP-02 and HYP-03.
