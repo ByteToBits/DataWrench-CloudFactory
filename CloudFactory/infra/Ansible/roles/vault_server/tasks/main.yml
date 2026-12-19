@@ -28,7 +28,8 @@
   ansible.builtin.stat:
     path: "{{ vault_server_root_ca }}"
   delegate_to: localhost
-  become: false
+  vars:
+    ansible_become: false   # group_vars sets ansible_become: true, which beats the become keyword
   register: vault_server_root_ca_file
 
 - name: Stop if the root CA is missing
@@ -169,7 +170,8 @@
   ansible.builtin.stat:
     path: "{{ vault_server_cert_local }}"
   delegate_to: localhost
-  become: false
+  vars:
+    ansible_become: false
   register: vault_server_cert_file
 
 - name: Stop here until the CSR is signed
@@ -192,7 +194,8 @@
       <(openssl x509 -in {{ vault_server_cert_local | quote }} -noout -pubkey)
     executable: /bin/bash
   delegate_to: localhost
-  become: false
+  vars:
+    ansible_become: false
   changed_when: false
   register: vault_server_cert_key_match
   failed_when: vault_server_cert_key_match.rc != 0
@@ -201,14 +204,16 @@
   ansible.builtin.command:
     cmd: openssl verify -CAfile {{ vault_server_root_ca | quote }} {{ vault_server_cert_local | quote }}
   delegate_to: localhost
-  become: false
+  vars:
+    ansible_become: false
   changed_when: false
 
 - name: Check the certificate is valid for at least 30 more days
   ansible.builtin.command:
     cmd: openssl x509 -in {{ vault_server_cert_local | quote }} -noout -checkend 2592000
   delegate_to: localhost
-  become: false
+  vars:
+    ansible_become: false
   changed_when: false
   register: vault_server_cert_expiry
   failed_when: false
@@ -270,7 +275,8 @@
 - name: Read the address this Ansible run connects from
   ansible.builtin.command:
     cmd: printenv SSH_CLIENT
-  become: false
+  vars:
+    ansible_become: false
   changed_when: false
   register: vault_server_ssh_client
 
