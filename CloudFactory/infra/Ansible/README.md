@@ -710,6 +710,80 @@ Upload it to Google Drive (`Cloud Factory/Backups/Vault`), then delete the copie
 
 Restore (on a freshly installed, initialised and unsealed Vault): `vault operator raft snapshot restore -force <file>.snap`, then unseal with the **original** unseal keys.
 
+##### Intermediate CA
+
+Vault signs day-to-day certificates as an intermediate CA (`pki_int`) below the offline root. Its key is created inside Vault and cannot be exported; the root signs it once (5 years, `pathlen:0`). Run in WSL with the Vault CLI (`VAULT_ADDR` and `VAULT_CACERT=~/pki/root/root-ca.crt` set):
+
+```bash
+vault secrets enable -path=pki_int -description="Cloud Factory Intermediate CA" pki
+vault secrets tune -max-lease-ttl=1825d pki_int
+vault write -field=csr pki_int/intermediate/generate/internal \
+  common_name="Cloud Factory Intermediate CA" organization="Cloud Factory" \
+  key_type=rsa key_bits=4096 > ~/pki/csr/intermediate-ca.csr
+
+cd ~/pki
+cat > issued/intermediate-ca.ext <<'EOF'
+basicConstraints       = critical, CA:TRUE, pathlen:0
+keyUsage               = critical, keyCertSign, cRLSign
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid
+EOF
+openssl x509 -req -in csr/intermediate-ca.csr -CA root/root-ca.crt -CAkey root/root-ca.key \
+  -CAserial root/root-ca.srl -days 1825 -sha256 -extfile issued/intermediate-ca.ext -out issued/intermediate-ca.crt
+cat issued/intermediate-ca.crt root/root-ca.crt > issued/intermediate-chain.pem
+
+vault write pki_int/intermediate/set-signed certificate=@$HOME/pki/issued/intermediate-chain.pem
+vault write pki_int/config/urls \
+  issuing_certificates="https://cf-vault-01.cloud-factory:8200/v1/pki_int/ca" \
+  crl_distribution_points="https://cf-vault-01.cloud-factory:8200/v1/pki_int/crl"
+
+vault write pki_int/roles/cloud-factory-servers \
+  allowed_domains="cloud-factory" allow_subdomains=true allow_bare_domains=false \
+  allow_localhost=false allow_ip_sans=true enforce_hostnames=true require_cn=true \
+  use_csr_common_name=false use_csr_sans=false server_flag=true client_flag=false \
+  key_type=any ttl=365d max_ttl=397d
+```
+
+Windows trusts the intermediate as a known link (not a root): `Import-Certificate -FilePath intermediate-ca.crt -CertStoreLocation Cert:\CurrentUser\CA`.
+
+##### Device certificates (FortiGate, CF-SW-01)
+
+The device creates its key and a CSR; Vault signs it with the names given on the command line (not those in the CSR):
+
+```bash
+vault write -format=json pki_int/sign/cloud-factory-servers \
+  csr=@$HOME/pki/csr/cf-fw-01.csr common_name=cf-fw-01.cloud-factory ip_sans=10.8.10.1 \
+  | jq -r '.data.certificate, .data.issuing_ca' > ~/pki/issued/cf-fw-01-chain.pem
+```
+
+- FortiGate: *System → Certificates → Generate CSR* (name `CF-FW-01-<year>`); import the intermediate as a CA certificate and the chain as a local certificate; select it in *System → Settings → Administration Settings*.
+- CF-SW-01 (Advanced display mode): *Security → SSL Server → SSL Server Authentication Settings*; generate the CSR in slot 2, import the certificate (and the intermediate under *Certificate Chain*), set the active certificate to 2, save. If the old certificate is still served: `ip https certificate 2`, `no ip https server`, `ip https server` over SSH.
+
+Renew before expiry (December 2027): new CSR with the next year in its name, sign, import, switch over.
+
+##### Proxmox certificates (ACME)
+
+Proxmox renews its own certificate from Vault's ACME directory, using the HTTP challenge (Vault connects back to the host on port 80). Needs FortiGate policies *Hypervisors → CF-VAULT-01 TCP 8200* and *CF-VAULT-01 → Hypervisors TCP 80*, the hosts in `vault_server_api_sources` (inventory), and A records `CF-HYP-0x`.
+
+```bash
+vault write pki_int/config/cluster \
+  path=https://cf-vault-01.cloud-factory:8200/v1/pki_int \
+  aia_path=https://cf-vault-01.cloud-factory:8200/v1/pki_int
+vault secrets tune -allowed-response-headers=Location -allowed-response-headers=Replay-Nonce \
+  -allowed-response-headers=Link -allowed-response-headers=Last-Modified \
+  -passthrough-request-headers=If-Modified-Since pki_int
+vault write pki_int/roles/acme-servers \
+  allowed_domains="cloud-factory" allow_subdomains=true allow_bare_domains=false \
+  allow_localhost=false allow_ip_sans=false enforce_hostnames=true require_cn=false \
+  use_csr_common_name=true use_csr_sans=true server_flag=true client_flag=false \
+  key_type=any ttl=90d max_ttl=90d
+vault write pki_int/config/acme enabled=true \
+  default_directory_policy=role:acme-servers allowed_roles=acme-servers
+vault read pki_int/config/acme        # no warnings
+```
+
+On each Proxmox host, trust the root CA (`/usr/local/share/ca-certificates/cloud-factory-root-ca.crt`, then `update-ca-certificates`). In the Proxmox UI: *Datacenter → ACME → Accounts → Add*, directory **Custom** `https://cf-vault-01.cloud-factory:8200/v1/pki_int/acme/directory`; then *node → System → Certificates → ACME → Add* (HTTP challenge, domain `cf-hyp-0x.cloud-factory`) → **Order Certificates Now**. Proxmox renews automatically.
+
 ***
 
 ### Sealing a VM for cloning
